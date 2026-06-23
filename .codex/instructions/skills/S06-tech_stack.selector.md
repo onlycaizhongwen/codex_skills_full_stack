@@ -37,6 +37,32 @@
 - 若项目约束选择 PostgreSQL 16，则 MySQL 仅作为组织标准化时的替代方案。
 - 若项目约束选择 RabbitMQ，则 Kafka/RocketMQ 仅作为高吞吐或组织标准化替代方案。
 
+# 核心规则（强制执行）
+
+### 7. 本地开发环境约束（强制执行）
+
+技术选型必须区分 **生产环境** 与 **本地开发环境**：
+
+1. **环境依赖分级**：
+   - 生产环境：可使用 Higress / K8s / 托管云服务 / 分布式中间件。
+   - 本地开发：**优先使用 Docker Compose 一键拉起**。
+
+2. **本地复用原则**：
+   - 若项目未明确指定中间件版本，优先复用本地 Docker 里面的依赖；如果不能复用，本地开发需要按最小资源进行 Docker 部署。
+   - 数据库：优先 PostgreSQL / MySQL 单实例容器。
+   - 缓存：优先 Redis 单实例容器。
+   - 消息队列：优先 RocketMQ / Redis Streams 容器。
+   - 向量库：优先 Milvus Standalone / Chroma / Qdrant 容器。
+
+3. **资源最小化原则**：
+   - 本地禁止推荐需要 GPU、高内存（>4G）、多节点部署的中间件。
+   - 若某技术本地 Docker 无法运行（如某些复杂的 ES 插件或 K8s Operator），**必须降级为替代方案**：
+     - 例如：Elasticsearch → PostgreSQL 全文检索 或 OpenSearch 轻量版。
+
+4. **配置隔离**：
+   - 必须区分 `application-dev.yml`（本地 H2/内存/容器）与 `application-prod.yml`（生产数据源）。
+   - 禁止本地开发连接生产数据库。
+
 ---
 
 ### 一、前端技术栈
@@ -188,6 +214,8 @@
 - ✅ 混合项目必须明确服务间通信方式
 - ✅ Java / Spring Cloud Alibaba 技术栈中涉及统一入口、Ingress、API 网关、AI Gateway、LLM Gateway 或模型 API 治理时，必须将 **Higress** 纳入候选并给出采用或拒绝理由
 - ✅ 选择 Higress 时，必须覆盖 K8s 入口网关、微服务网关、AI 网关、安全与可观测四类能力
+- ✅ 必须区分生产环境与本地开发环境；本地开发优先复用已有 Docker 依赖，不能复用时按最小资源 Docker 部署
+- ✅ 本地开发配置必须与生产配置隔离，明确 `application-dev.yml` 与 `application-prod.yml` 边界，禁止本地连接生产数据库
 - ✅ 必须为 S7 输出可使用的服务边界技术映射，避免后续模块设计重新猜技术栈
 - ✅ 所有选型必须有中文理由
 - ✅ 优先选择社区活跃、文档完善的技术

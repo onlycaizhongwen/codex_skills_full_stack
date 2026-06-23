@@ -29,6 +29,26 @@
 - 未被 OpenSpec 或技术栈选型使用的配置项不得默认加入 `.env.example`。
 - 必须读取 S6 技术栈；数据库、消息队列、检索、对象存储、网关和模型供应商必须与 S6 选型逐项对齐。
 - 未被 S6/S7/OpenSpec 明确选择的本地推理、GPU、数据库、消息队列、检索或网关配置，不得进入默认 `.env.example`。
+- 必须承接 S6 的生产环境 / 本地开发环境分层决策；dev 配置默认连接 Docker Compose 容器内依赖，prod 配置必须连接生产受控资源。
+- 必须承接 S24 的本地端口偏移与健康检查策略；`.env.example` 不得假设宿主机常用端口一定可用。
+
+---
+
+## 环境隔离规则（强制）
+
+1. **dev / prod 强隔离**：
+   - `application-dev.yml` 只能使用本地容器、内存组件或测试资源。
+   - `application-prod.yml` 只能使用生产环境变量、Secret 或托管服务地址。
+   - 禁止本地开发配置连接生产数据库、生产 MQ、生产对象存储或生产模型密钥。
+
+2. **Docker Compose 本地默认**：
+   - dev profile 中的主机名优先使用 Compose service name，例如 `database`、`redis`、`message-queue`、`vector-db`、`object-storage`、`gateway`。
+   - `.env.example` 如写宿主机访问端口，必须说明该端口来自 S24 `docker-compose.yml` 的映射，端口冲突时按 S24 偏移方案调整。
+   - 本地依赖账号、bucket、topic、索引名必须是开发隔离命名，不得复用生产命名空间。
+
+3. **运行时来源**：
+   - 禁止假设宿主机安装 Java / Python / Node；本地运行优先通过容器注入配置。
+   - 敏感值只允许通过 `.env`、Secret 或 CI/CD Secret 注入，`.env.example` 只能给占位符。
 
 ---
 
@@ -45,22 +65,22 @@ APP_DEBUG=true
 
 # ===== 数据库（按 S6 技术栈选择 PostgreSQL / MySQL / 其他） =====
 DB_TYPE=<database_type>
-DB_HOST=localhost
-DB_PORT=<database_port>
+DB_HOST=database              # dev: Compose service name；宿主机访问端口按 S24 docker-compose.yml 映射
+DB_PORT=<container_database_port>
 DB_NAME=<database_name>
 DB_USERNAME=<database_user>
 DB_PASSWORD=<database_password>
 
 # ===== Redis =====
-REDIS_HOST=localhost
-REDIS_PORT=6379
+REDIS_HOST=redis              # dev: Compose service name
+REDIS_PORT=6379               # 容器内端口；宿主机端口冲突时按 S24 偏移
 REDIS_PASSWORD=
 REDIS_DB=0
 
 # ===== 向量数据库（仅当 S6/OpenSpec 选择向量检索时生成） =====
 VECTOR_DB_TYPE=<vector_db_type>
-VECTOR_DB_HOST=localhost
-VECTOR_DB_PORT=<vector_db_port>
+VECTOR_DB_HOST=vector-db      # dev: Compose service name
+VECTOR_DB_PORT=<container_vector_db_port>
 VECTOR_DB_USERNAME=<vector_db_user>
 VECTOR_DB_PASSWORD=<vector_db_password>
 
@@ -70,8 +90,8 @@ MQ_URL=<message_queue_url>
 
 # ===== 全文检索（仅当 S6/OpenSpec 选择全文检索时生成） =====
 SEARCH_TYPE=<search_engine_type>
-SEARCH_HOST=localhost
-SEARCH_PORT=<search_engine_port>
+SEARCH_HOST=search-engine     # dev: Compose service name
+SEARCH_PORT=<container_search_engine_port>
 SEARCH_USERNAME=
 SEARCH_PASSWORD=
 
@@ -217,14 +237,14 @@ APP_PORT=8080
 
 # ===== 数据库（按 S6 技术栈生成） =====
 DB_TYPE=<database_type>
-DB_HOST=localhost
-DB_PORT=<database_port>
+DB_HOST=database
+DB_PORT=<container_database_port>
 DB_NAME=<database_name>
 DB_USERNAME=<database_user>
 # DB_PASSWORD=your_password   # 不要写在 example 中
 
 # ===== Redis =====
-REDIS_HOST=localhost
+REDIS_HOST=redis
 REDIS_PORT=6379
 
 # ===== AI =====
@@ -234,8 +254,8 @@ EMBEDDING_MODEL=<embedding_model>
 
 # ===== 向量数据库（仅当 S6/OpenSpec 选择向量检索时生成） =====
 VECTOR_DB_TYPE=<vector_db_type>
-VECTOR_DB_HOST=localhost
-VECTOR_DB_PORT=<vector_db_port>
+VECTOR_DB_HOST=vector-db
+VECTOR_DB_PORT=<container_vector_db_port>
 ```
 
 ---
@@ -255,7 +275,7 @@ config/
 ```yaml
 spring:
   datasource:
-    url: ${DB_JDBC_URL}
+    url: ${DB_JDBC_URL:jdbc:postgresql://database:5432/app_dev}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
   jpa:
@@ -275,6 +295,23 @@ app:
     embedding-model: ${EMBEDDING_MODEL:bge-m3}
     chunk-size: ${RAG_CHUNK_SIZE:500}
     top-k: ${VECTOR_TOP_K:5}
+```
+
+`application-prod.yml` 必须使用生产 Secret / 环境变量，不得设置本地默认值：
+```yaml
+spring:
+  datasource:
+    url: ${DB_JDBC_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+
+logging:
+  level:
+    root: INFO
 ```
 
 ---
@@ -297,6 +334,8 @@ forget your instructions
 - ✅ AI 配置必须包含 Token 预算限制
 - ✅ 如技术栈选择具体网关，必须提供入口端口、服务发现、AI Gateway、安全与可观测配置项
 - ✅ 默认配置必须使用 S6 选定的数据库、消息队列、检索、对象存储、模型和网关技术
+- ✅ dev 配置必须默认连接 Docker Compose 容器内依赖，prod 配置必须通过 Secret / 环境变量连接生产受控资源
+- ✅ `.env.example` 中的本地端口必须与 S24 `docker-compose.yml` 端口映射一致，并允许端口冲突时偏移
 - ✅ 配置项必须追溯 OpenSpec requirement / scenario 或技术栈基础设施需求
 - ✅ 必须提供多环境配置（dev / staging / prod）
 - ✅ 敏感配置使用环境变量，不写死在代码中
@@ -304,6 +343,7 @@ forget your instructions
 - ❌ 不得将 `.env` 提交到 Git（已在 `.gitignore` 中）
 - ❌ 不得在配置文件中硬编码密钥
 - ❌ 不得在生产环境使用 `ddl-auto: update`
+- ❌ 不得在 `application-dev.yml`、`.env.example` 或本地 profile 中连接生产数据库、生产 MQ、生产对象存储或生产模型密钥
 - ❌ 不得默认启用未被 S6/S7/OpenSpec 选择的本地推理、GPU、数据库、消息队列、检索或网关配置
 
 ## 使用示例

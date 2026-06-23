@@ -33,7 +33,29 @@
 - Java、Python、前端、网关、数据库、缓存、向量库等服务名必须与模块设计中的服务边界一致。
 - 容器服务、端口、健康检查和网关路由必须能追溯 OpenSpec capability / scenario。
 - 必须按 S6 技术栈生成；前端框架、语言版本、数据库、检索、向量库、缓存、消息队列、对象存储和网关必须逐项对齐 S6/S7。
+- 必须承接 S6 的生产环境 / 本地开发环境分层决策；本地 Docker 编排不得反向覆盖 S6 生产选型，也不得把生产 K8s/云服务配置当作本地默认。
 - 本地 vLLM/GPU 仅作为可选适配；未在 S6/S7 明确启用本地推理或 GPU 资源时，不得在 Docker Compose 中强制加入 GPU 资源要求。
+
+---
+
+## 本地开发环境支持（强制）
+
+1. **必须提供 `docker-compose.yml`**：
+   - 定义所有本地依赖（DB / Redis / MQ / Vector DB）。
+   - 使用 `healthcheck` 确保依赖启动顺序。
+   - 端口映射必须避开常用宿主机端口；如 `3306`、`5432`、`6379`、`9200`、`19530` 等端口冲突，必须自动偏移或给出偏移端口方案。
+
+2. **Profile 支持**：
+   - Dockerfile 必须支持 `SPRING_PROFILES_ACTIVE=dev`。
+   - 本地启动时应自动加载 dev profile，使用容器内依赖。
+
+3. **资源限制**：
+   - `docker-compose.yml` 中必须设置 `mem_limit: 2g`（或更低），防止吃掉宿主机资源。
+   - 禁止默认开启 Swarm / K8s 配置。
+
+4. **依赖自检**：
+   - 若本地未安装 Docker，需提示用户安装 Docker Desktop 或 Colima。
+   - 禁止假设宿主机已安装 Java / Python / Node 运行时（应通过容器解决）。
 
 ---
 
@@ -50,7 +72,7 @@ services:
       context: .
       dockerfile: Dockerfile.java
     ports:
-      - "8080:8080"
+      - "18080:8080"
     environment:
       - SPRING_PROFILES_ACTIVE=dev
       - DB_HOST=database
@@ -60,11 +82,17 @@ services:
       - MQ_HOST=message-queue
       - AI_SERVICE_URL=http://python-ai:8000
     depends_on:
-      - database
-      - redis
-      - vector-db
-      - search-engine
-      - message-queue
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      vector-db:
+        condition: service_healthy
+      search-engine:
+        condition: service_healthy
+      message-queue:
+        condition: service_healthy
+    mem_limit: 1g
     volumes:
       - ./logs:/app/logs
     networks:
@@ -85,10 +113,15 @@ services:
       - MQ_URL=${MQ_URL}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL}
     depends_on:
-      - vector-db
-      - search-engine
-      - redis
-      - message-queue
+      vector-db:
+        condition: service_healthy
+      search-engine:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      message-queue:
+        condition: service_healthy
+    mem_limit: 1g
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -99,8 +132,8 @@ services:
   gateway:
     image: <gateway-image>:<gateway-version>
     ports:
-      - "80:80"
-      - "443:443"
+      - "18000:80"
+      - "18443:443"
       - "15020:15020"   # 健康检查 / 指标端口，按实际 Higress 版本校准
     environment:
       - JAVA_SERVICE_URL=http://java-service:8080
@@ -108,8 +141,11 @@ services:
       - NACOS_SERVER_ADDR=${NACOS_SERVER_ADDR:-nacos:8848}
       - ENABLE_AI_GATEWAY=true
     depends_on:
-      - java-service
-      - python-ai
+      java-service:
+        condition: service_healthy
+      python-ai:
+        condition: service_healthy
+    mem_limit: 1g
     networks:
       - app-network
 
@@ -124,12 +160,13 @@ services:
       - VITE_API_BASE_URL=http://localhost:9090
     networks:
       - app-network
+    mem_limit: 512m
 
   # ===== 数据库（按 S6 技术栈生成对应服务） =====
   database:
     image: <database-image>:<database-version>
     ports:
-      - "5432:5432"
+      - "15432:5432"
     environment:
       - DB_NAME=${DB_NAME}
       - DB_USERNAME=${DB_USERNAME}
@@ -137,6 +174,12 @@ services:
     volumes:
       - database_data:/var/lib/database
       - ./migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "<database-healthcheck-command>"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 1g
     networks:
       - app-network
 
@@ -144,9 +187,15 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "16379:6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
     networks:
       - app-network
 
@@ -154,10 +203,16 @@ services:
   message-queue:
     image: <message-queue-image>:<message-queue-version>
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "15672:5672"
+      - "15673:15672"
     volumes:
       - message_queue_data:/var/lib/message-queue
+    healthcheck:
+      test: ["CMD-SHELL", "<message-queue-healthcheck-command>"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 1g
     networks:
       - app-network
 
@@ -169,9 +224,15 @@ services:
       - plugins.security.disabled=true
       - SEARCH_INITIAL_ADMIN_PASSWORD=${SEARCH_INITIAL_ADMIN_PASSWORD}
     ports:
-      - "9200:9200"
+      - "19200:9200"
     volumes:
       - search_data:/var/lib/search
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200 >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+    mem_limit: 2g
     networks:
       - app-network
 
@@ -179,13 +240,21 @@ services:
   vector-db:
     image: <vector-db-image>:<vector-db-version>
     ports:
-      - "19530:19530"
-      - "9091:9091"
+      - "19531:19530"
+      - "19091:9091"
     environment:
       - VECTOR_DB_DEPENDENCY_ENDPOINTS=${VECTOR_DB_DEPENDENCY_ENDPOINTS}
     depends_on:
-      - etcd
-      - minio
+      etcd:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "<vector-db-healthcheck-command>"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+    mem_limit: 2g
     volumes:
       - milvus_data:/var/lib/milvus
     networks:
@@ -194,7 +263,13 @@ services:
   etcd:
     image: quay.io/coreos/etcd:v3.5.0
     ports:
-      - "2379:2379"
+      - "12379:2379"
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
     networks:
       - app-network
 
@@ -208,6 +283,12 @@ services:
       - STORAGE_ROOT_PASSWORD=${STORAGE_ROOT_PASSWORD}
     volumes:
       - object_storage_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "<object-storage-healthcheck-command>"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 1g
     networks:
       - app-network
 
@@ -218,7 +299,6 @@ volumes:
   search_data:
   object_storage_data:
   milvus_data:
-  minio_data:
 
 networks:
   app-network:
@@ -276,7 +356,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o gateway ./cmd/gateway
 
-FROM alpine:latest
+FROM alpine:3.20
 RUN apk --no-cache add ca-certificates
 WORKDIR /root/
 COPY --from=builder /app/gateway .
@@ -347,12 +427,17 @@ services:
 - ✅ AI 项目只有在 S6/S7 明确选择本地推理或 vLLM 时才加入 GPU 支持
 - ✅ 必须包含 .dockerignore
 - ✅ 必须遵循 S6 技术栈；数据库、队列、检索、对象存储、语言版本和网关均不得写死为固定模板
+- ✅ 必须承接 S6 的生产环境 / 本地开发环境分层决策，并为本地开发生成可一键启动的 `docker-compose.yml`
+- ✅ `docker-compose.yml` 必须覆盖本地依赖（DB / Redis / MQ / Vector DB）、健康检查、启动顺序、端口冲突偏移方案和 `mem_limit: 2g` 或更低资源限制
+- ✅ Dockerfile / Compose 必须支持 dev profile（如 Spring Boot 的 `SPRING_PROFILES_ACTIVE=dev`），并使用容器内依赖
+- ✅ 必须包含 Docker 依赖自检说明；不得假设宿主机已安装 Java / Python / Node 运行时
 - ✅ 如 S6/S7 选择 Higress，Docker Compose 必须包含 Higress 网关服务，并体现 K8s 入口网关、微服务网关、AI 网关三合一职责
 - ✅ Go Gin 网关只能在 S6/S7 明确选择自研轻量代理时生成
 - ✅ 容器服务和网关路由必须追溯 OpenSpec capability / scenario
 - ❌ 不得将代码 COPY 到生产镜像（先 build）
 - ❌ 不得使用 latest 标签（指定具体版本）
 - ❌ 不得暴露不必要的端口
+- ❌ 本地开发不得默认开启 Swarm / K8s 配置
 - ❌ 不得部署 OpenSpec baseline 未定义的业务服务
 
 ## 使用示例

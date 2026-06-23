@@ -29,6 +29,19 @@
 - 如果部署拓扑、网关路由或配置项偏离 S7 冻结后的 OpenSpec baseline，必须输出冲突报告。
 - 必须读取 S6 技术栈和 scope guardrails；未在 S6/S7 明确要求时，不得引入高可用、灾备、私有化部署或本地 GPU/vLLM。
 - 数据库、消息队列、检索、对象存储和网关必须读取 S6 技术栈；若 S6 选择 PostgreSQL 16，则不得生成 MySQL 作为主数据库。
+- 必须承接 S05/S06/S24 的本地开发环境决策：本地开发优先 Docker Compose 最小集，复用已有 Docker 依赖，不能复用时再按最小资源部署。
+- 部署文档必须明确生产环境与本地开发环境差异；本地命令不得默认连接生产数据库、生产 MQ、生产对象存储或生产模型密钥。
+
+---
+
+## 本地开发部署约束（强制）
+
+- 本地开发必须优先使用 `docker-compose.yml` 一键启动；不得要求开发者手动安装 Java / Python / Node 或中间件运行时。
+- 启动前必须提供 Docker 自检命令；若未安装 Docker，提示安装 Docker Desktop 或 Colima。
+- 本地依赖端口必须以 S24 `docker-compose.yml` 为准；如 `3306`、`5432`、`6379`、`9200`、`19530` 等常用端口冲突，部署文档必须说明偏移端口。
+- 本地资源必须保持最小化：单容器 `mem_limit` 不超过 `2g`；未在 S6/S7 明确选择时，不得启动 GPU、本地 vLLM、多节点集群、Swarm 或 K8s。
+- 如本机 Docker 已有可复用依赖，部署指南必须说明优先复用策略；不能复用时再使用最小 Compose 服务补齐。
+- 外部业务入口必须经网关进入业务核心服务；Python AI 服务仅作为内部服务或受控路由，不得在公开网关中直连暴露。
 
 ---
 
@@ -72,6 +85,10 @@
 ### 方式一：Docker Compose（开发 / 小规模）
 
 ```bash
+# 0. 检查 Docker
+docker version
+docker compose version
+
 # 1. 克隆代码
 git clone https://github.com/your-org/your-repo.git
 cd your-repo
@@ -86,9 +103,14 @@ docker compose -f docker-compose.yml up -d
 # 4. 查看服务状态
 docker compose ps
 
-# 5. 查看日志
+# 5. 等待依赖健康（服务名以 S24 docker-compose.yml 为准）
+docker compose ps --format json
+
+# 6. 查看日志
 docker compose logs -f java-service
 ```
+
+> 如果本地端口已被占用，必须按 S24 生成的端口偏移方案访问，例如数据库宿主机端口可从 `5432` 偏移到 `15432`，Redis 可从 `6379` 偏移到 `16379`。容器内部仍使用 Compose service name 通信。
 
 ### 方式二：Kubernetes（生产环境）
 
@@ -191,7 +213,7 @@ spec:
     spec:
       containers:
         - name: java-service
-          image: ghcr.io/your-org/your-repo/java-service:latest
+          image: ghcr.io/your-org/your-repo/java-service:<version-or-sha>
           envFrom:
             - secretRef:
                 name: app-secrets
@@ -228,6 +250,7 @@ spec:
 
 ```yaml
 # k8s/app/python-ai.yaml
+# 内部服务：不得通过公开网关直连暴露；外部 AI 请求必须先进入 Java 业务核心。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -244,7 +267,7 @@ spec:
     spec:
       containers:
         - name: python-ai
-          image: ghcr.io/your-org/your-repo/python-ai:latest
+          image: ghcr.io/your-org/your-repo/python-ai:<version-or-sha>
           envFrom:
             - secretRef:
                 name: app-secrets
@@ -289,13 +312,8 @@ spec:
                 name: java-service
                 port:
                   number: 8080
-          - path: /ai/
-            pathType: Prefix
-            backend:
-              service:
-                name: python-ai
-                port:
-                  number: 8000
+          # Python AI 服务不得作为公开业务入口直连暴露；
+          # 如需 AI 能力，由 Java 业务核心鉴权、创建任务和写审计后内部调用。
 ```
 
 ### 网关路由与 AI Gateway 配置（按 S6/S7 选型生成）
@@ -430,6 +448,8 @@ metadata:
 
 - ✅ 文档必须是中文 Markdown
 - ✅ 包含开发 / 预发布 / 生产三套方案
+- ✅ 本地开发方案必须优先 Docker Compose 最小集，说明 Docker 自检、端口偏移、依赖复用、资源限制和 dev profile
+- ✅ 生产环境与本地开发环境必须分开描述；本地不得连接生产数据库、生产 MQ、生产对象存储或生产模型密钥
 - ✅ 仅当 S6/S7 明确选择本地推理或 vLLM 时，才包含 GPU 调度和本地模型管理
 - ✅ 如技术栈选择 Higress，部署指南必须包含 Higress 网关部署、Ingress/Gateway 路由、AI Gateway、Token 限流、Prompt 安全和可观测配置
 - ✅ 必须遵循 S6 当前范围：不默认高可用、灾备、私有化部署或本地模型推理
@@ -440,6 +460,7 @@ metadata:
 - ❌ 不得包含真实密钥（用占位符）
 - ❌ 不得跳过健康检查配置
 - ❌ 未在 S6/S7/S27 明确选择时，不得把 MySQL、GPU/vLLM、高可用或灾备写成部署方案
+- ❌ 公开网关不得绕过业务核心直连 Python AI 服务
 
 ## 使用示例
 

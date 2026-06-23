@@ -28,6 +28,8 @@
 - OpenSpec baseline 冻结后，代码、测试、容器和部署变更不得绕过 OpenSpec 校验。
 - 语言和工具版本必须读取 S6 技术栈；例如 S6 选择 Java 21、Python 3.11、Node 20 时，CI 必须使用对应版本。
 - Go 检查仅在 S6/S7 明确选择 Go 服务时启用；不得因为模板存在 Go 示例而强制要求 Go 模块。
+- E2E / smoke 必须承接 S24 `docker-compose.yml`；服务就绪判断优先读取 Compose `healthcheck`，不得硬编码 `localhost:8080/health` 之类固定宿主端口。
+- CI 中的 Docker Compose 仅用于本地/测试闭环，不得默认开启 Swarm / K8s / GPU / 多节点中间件。
 
 ---
 
@@ -196,7 +198,23 @@ jobs:
         run: docker compose -f docker-compose.yml up -d
       - name: 等待服务就绪
         run: |
-          timeout 60 sh -c 'until curl -s http://localhost:8080/health; do sleep 2; done'
+          timeout 180 sh -c '
+            until docker compose -f docker-compose.yml ps --format json | python - <<PY
+import json, sys
+raw = sys.stdin.read().strip()
+if not raw:
+    sys.exit(1)
+items = [json.loads(line) for line in raw.splitlines()]
+for item in items:
+    state = (item.get("State") or "").lower()
+    health = (item.get("Health") or "").lower()
+    if state != "running":
+        sys.exit(1)
+    if health and health != "healthy":
+        sys.exit(1)
+sys.exit(0)
+PY
+            do sleep 3; done'
       - name: 运行 E2E 测试
         run: |
           pip install -r tests/e2e/requirements.txt
@@ -325,6 +343,8 @@ jobs:
 - ✅ 构建产物必须有版本标签
 - ✅ 部署必须有预发布验证
 - ✅ CI 必须包含 OpenSpec / API / 测试覆盖一致性校验
+- ✅ E2E / smoke 必须使用 S24 生成的 `docker-compose.yml`，并优先等待 compose healthcheck，不得硬编码固定宿主端口
+- ✅ CI Compose 测试不得默认启用 Swarm / K8s / GPU / 多节点中间件
 - ❌ 不得在 CI 中硬编码密钥
 - ❌ 不得跳过测试直接部署
 - ❌ 不得允许实现偏离 OpenSpec baseline 后继续部署

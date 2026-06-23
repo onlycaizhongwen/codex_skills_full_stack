@@ -28,6 +28,7 @@
 - OpenSpec P0/P1 capability 必须至少有可观测指标、日志或告警覆盖。
 - 必须读取 S6/S27 技术栈与部署方案；监控对象必须跟随实际选定的数据库、消息队列、检索、缓存、对象存储和网关。
 - GPU/vLLM 监控仅在 S6/S7/S27 明确启用本地推理或 GPU 资源时生成；未明确启用时不得生成 GPU/vLLM 监控项。
+- 必须承接 S27 的本地开发 / 生产部署分层；本地监控 Compose 不得默认占用常用端口，不得超过 S24/S27 的资源约束。
 
 ---
 
@@ -325,7 +326,8 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
     ports:
-      - "9090:9090"
+      - "19090:9090"
+    mem_limit: 512m
 
   grafana:
     image: grafana/grafana:10.2.0
@@ -333,10 +335,11 @@ services:
       - ./monitoring/grafana:/etc/grafana/provisioning
       - grafana_data:/var/lib/grafana
     ports:
-      - "3000:3000"
+      - "13000:3000"
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+    mem_limit: 512m
 
   node-exporter:
     image: prom/node-exporter:v1.6.0
@@ -347,13 +350,15 @@ services:
     command:
       - '--path.procfs=/host/proc'
       - '--path.rootfs=/rootfs'
+    mem_limit: 256m
 
   loki:
     image: grafana/loki:2.9.0
     volumes:
       - ./monitoring/loki:/etc/loki
     ports:
-      - "3100:3100"
+      - "13100:3100"
+    mem_limit: 512m
 
   promtail:
     image: grafana/promtail:2.9.0
@@ -361,6 +366,7 @@ services:
       - ./monitoring/promtail:/etc/promtail
       - /var/log:/var/log:ro
     command: -config.file=/etc/promtail/config.yml
+    mem_limit: 256m
 ```
 
 ---
@@ -522,6 +528,8 @@ var (
 - ✅ AI 项目必须监控 Prompt 注入拦截
 - ✅ 如技术栈选择 Higress，必须包含 Higress 网关和 AI Gateway 指标：路由、限流、WAF、JWT/OIDC、Fallback、Token、语义缓存、MCP Server
 - ✅ 必须覆盖 S6/S27 实际选定的数据库、消息队列、检索、向量库、缓存和对象存储
+- ✅ 本地监控 Compose 必须使用偏移端口和 `mem_limit`，避免占用应用常用端口或吃掉宿主机资源
+- ✅ 监控目标必须区分本地 Compose service name 与生产 K8s/云服务地址
 - ✅ 告警必须分级（critical / warning）
 - ✅ 告警通知必须配置通知渠道
 - ✅ 所有仪表盘必须有中文标题和说明
@@ -531,6 +539,7 @@ var (
 - ❌ 不得配置过于敏感的告警（避免告警风暴）
 - ❌ 不得将密钥硬编码在监控配置中
 - ❌ 不得生成未被 S6/S7/S27 明确选择的数据库、GPU、本地推理或网关监控
+- ❌ 本地监控不得默认启用 Swarm / K8s / GPU 监控项
 
 ## 使用示例
 
